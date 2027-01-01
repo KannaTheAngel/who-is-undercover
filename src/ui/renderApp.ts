@@ -1,6 +1,6 @@
 import type { SocketStatus } from '../app/roomSocket.ts'
 import type { RoomView } from '../server/protocol.ts'
-import { renderGamePreview } from './renderGamePreview.ts'
+import { renderGame } from './renderGame.ts'
 import { escapeHtml } from './html.ts'
 import { renderHome, type HomeState } from './renderHome.ts'
 import { renderLobby } from './renderLobby.ts'
@@ -19,6 +19,10 @@ export interface AppState {
   joinFirst: boolean
   /** 启动时正在用本地令牌自动回到房间。 */
   restoring: boolean
+  /** 投票页当前选中的候选人；只存在于客户端，不进入房间或牌局状态。 */
+  selectedVote: number | null
+  /** 对局中是否展开了自己的词语/白板卡片（重新进入新阶段时自动收起）。 */
+  wordVisible: boolean
 }
 
 export function connectionBannerText(status: SocketStatus): string | null {
@@ -45,17 +49,6 @@ function renderRestoring(): string {
   `
 }
 
-function renderStarting(): string {
-  return `
-    <main class="screen screen-center">
-      <div class="loading-card">
-        <span class="spinner" aria-hidden="true"></span>
-        <p>正在进入对局…</p>
-      </div>
-    </main>
-  `
-}
-
 export function renderApp(state: AppState): string {
   const bannerText = connectionBannerText(state.socketStatus)
   const banner = bannerText
@@ -72,10 +65,11 @@ export function renderApp(state: AppState): string {
     screen = renderHome(state.home, { joinFirst: state.joinFirst })
   } else if (state.room.status === 'lobby') {
     screen = renderLobby(state.room)
-  } else if (state.room.game) {
-    screen = renderGamePreview(state.room)
   } else {
-    screen = renderStarting()
+    screen = renderGame(state.room, {
+      selectedVote: state.selectedVote,
+      wordVisible: state.wordVisible,
+    })
   }
 
   return `<div class="app-shell">${banner}${flash}${screen}</div>`

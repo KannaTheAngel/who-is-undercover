@@ -81,6 +81,14 @@ export type ErrorCode =
   | 'REPLACED'
   | 'KICKED'
   | 'INTERNAL_ERROR'
+  // 以下错误码直接来自规则内核的 GameRuleError，经服务端原样返回给操作者。
+  | 'WRONG_PHASE'
+  | 'ALREADY_CONFIRMED'
+  | 'NOT_VOTING_STARTER'
+  | 'SEAT_ELIMINATED'
+  | 'INVALID_VOTE_TARGET'
+  | 'SELF_VOTE'
+  | 'ALREADY_VOTED'
 
 export class RoomError extends Error {
   readonly code: ErrorCode
@@ -125,6 +133,11 @@ export type ClientCommand =
   | (CommandBase & { readonly type: 'kickPlayer'; readonly seat: number })
   | (CommandBase & { readonly type: 'startGame' })
   | (CommandBase & { readonly type: 'abortGame' })
+  | (CommandBase & { readonly type: 'confirmWord' })
+  | (CommandBase & { readonly type: 'beginVoting' })
+  | (CommandBase & { readonly type: 'castVote'; readonly target: number })
+  | (CommandBase & { readonly type: 'continueGame' })
+  | (CommandBase & { readonly type: 'nextGame' })
 
 export interface ParsedCommand {
   readonly command: ClientCommand
@@ -200,6 +213,19 @@ export function parseClientCommand(raw: string | null): ParsedCommand {
     case 'startGame':
       return { requestId, command: { ...base, type } }
     case 'abortGame':
+      return { requestId, command: { ...base, type } }
+    case 'confirmWord':
+      return { requestId, command: { ...base, type } }
+    case 'beginVoting':
+      return { requestId, command: { ...base, type } }
+    case 'castVote':
+      return {
+        requestId,
+        command: { ...base, type, target: record.target as number },
+      }
+    case 'continueGame':
+      return { requestId, command: { ...base, type } }
+    case 'nextGame':
       return { requestId, command: { ...base, type } }
     default:
       throw new RoomError('UNKNOWN_COMMAND', `不支持的操作：${type}`, requestId)
