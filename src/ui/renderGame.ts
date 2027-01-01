@@ -128,52 +128,25 @@ function renderReveal(game: RevealView, ui: GameUiState): string {
   `
 }
 
-function renderSpeechOrder(room: RoomView, game: SpeechView): string {
+/** 只展示“从几号开始、顺时针还是逆时针”，不展示完整顺序（实际座位不一定按编号排列）。 */
+function renderSpeech(room: RoomView, game: SpeechView, ui: GameUiState): string {
   const directionText = game.speech.direction === 'clockwise' ? '顺时针' : '逆时针'
-  const chips = game.speech.order
-    .map(
-      (seat, index) => `
-        <li class="order-item ${seat === game.you.seat ? 'is-you' : ''}">
-          <span class="order-index">${index + 1}</span>
-          <span class="seat-pill">${seat} 号</span>
-          <span class="order-name">${escapeHtml(nicknameOf(room, seat))}</span>
-          ${seat === game.you.seat ? '<span class="tag tag-you">你</span>' : ''}
-        </li>
-      `,
-    )
-    .join('')
-  return `
+  const announcement = `
     <section class="panel speech-panel">
       <p class="eyebrow">第 ${game.round} 轮发言</p>
       <h2 class="speech-title">从 <strong>${seatName(room, game.speech.startSeat)}</strong> 开始，${directionText}发言</h2>
-      <ol class="order-list" aria-label="发言顺序">
-        ${chips}
-      </ol>
     </section>
   `
-}
-
-function renderSpeech(room: RoomView, game: SpeechView, ui: GameUiState): string {
-  const starter = seatName(room, game.starterSeat)
-  const order = renderSpeechOrder(room, game)
-
-  if (!game.you.alive) {
-    return `
-      ${outPanel()}
-      <p class="waiting center">本轮由存活玩家继续，等待 ${starter} 点击「开始投票」。</p>
-      ${order}
-    `
-  }
-
-  const action = game.canBeginVoting
+  const action = room.you.host
     ? '<button type="button" class="btn btn-primary btn-block" data-action="beginVoting">开始投票</button>'
-    : `<p class="waiting center">发言结束后，请 ${starter} 点击「开始投票」</p>`
+    : `<p class="waiting center">${game.you.alive ? `按实际座位的${directionText}方向依次发言，所有人发完后等待房主点击「开始投票」` : '你已出局，等待房主点击「开始投票」'}</p>`
 
   return `
-    ${order}
-    <p class="notice">按顺序每人说一句话，所有人发完后开始投票。</p>
+    ${game.you.alive ? '' : outPanel()}
+    ${announcement}
+    <p class="notice">从起始玩家开始，按实际座位的${directionText}方向依次发言；所有人发完后由房主点击“开始投票”。</p>
     ${action}
-    ${wordPeek(game, ui.wordVisible)}
+    ${game.you.alive ? wordPeek(game, ui.wordVisible) : ''}
   `
 }
 
@@ -330,9 +303,9 @@ function renderVoteResult(room: RoomView, game: VoteResultView, ui: GameUiState)
   }
 
   const continueLabel = game.outcome ? '查看结算' : `进入第 ${game.round + 1} 轮发言`
-  const continueArea = game.canContinue
+  const continueArea = room.you.host
     ? `<button type="button" class="btn btn-primary btn-block" data-action="continueGame">${continueLabel}</button>`
-    : `<p class="waiting center">等待 ${seatName(room, game.starterSeat)} 点击「${continueLabel}」</p>`
+    : `<p class="waiting center">等待房主点击「${continueLabel}」</p>`
 
   return `
     <section class="panel result-panel">

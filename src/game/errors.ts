@@ -6,7 +6,6 @@ export type GameRuleErrorCode =
   | 'INVALID_SEAT'
   | 'WRONG_PHASE'
   | 'ALREADY_CONFIRMED'
-  | 'NOT_VOTING_STARTER'
   | 'SEAT_ELIMINATED'
   | 'INVALID_VOTE_TARGET'
   | 'SELF_VOTE'

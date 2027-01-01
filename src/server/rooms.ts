@@ -11,7 +11,6 @@ import {
   createGame,
   createSeededRng,
   getPlayerView,
-  getStarterSeat,
   type GameState,
   type Rng,
 } from '../game/index.ts'
@@ -597,10 +596,11 @@ export class RoomManager {
     this.broadcast(room)
   }
 
-  /** 发言阶段结束：由负责人（1 号存活时是 1 号，否则是存活最小编号）发起投票。 */
+  /** 发言阶段结束：只有房主可以发起投票（房主已经出局也可以操作）。 */
   private beginVoting(socket: WebSocket): void {
     const { room, player, game } = this.requireActiveGame(socket)
-    room.game = beginVoting(game, player.seat)
+    this.requireHost(room, player)
+    room.game = beginVoting(game)
     this.broadcast(room)
   }
 
@@ -611,15 +611,12 @@ export class RoomManager {
     this.broadcast(room)
   }
 
-  /** 投票结果公布后：由同一负责人点击继续，进入下一轮发言或结算。 */
+  /** 投票结果公布后：只有房主可以点击继续，进入下一轮发言或结算（房主已经出局也可以操作）。 */
   private continueGame(socket: WebSocket): void {
     const { room, player, game, rng } = this.requireActiveGame(socket)
+    this.requireHost(room, player)
     if (game.phase !== 'voteResult') {
       throw new RoomError('WRONG_PHASE', '只有投票结果公布后才能继续')
-    }
-    const starter = getStarterSeat(game)
-    if (player.seat !== starter) {
-      throw new RoomError('NOT_VOTING_STARTER', `现在应由 ${starter} 号玩家点击继续`)
     }
     room.game = continueAfterVote(game, rng)
     this.broadcast(room)

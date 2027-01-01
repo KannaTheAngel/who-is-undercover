@@ -8,7 +8,6 @@ import {
   continueAfterVote,
   createGame,
   createSeededRng,
-  getStarterSeat,
   randomInt,
   resolveFaction,
   shuffle,
@@ -75,7 +74,6 @@ test('确认词语：逐个确认，最后一人确认后进入第一轮发言',
     [1, 2, 3, 4, 5],
   )
   assert.equal(speech.speech.order[0], speech.speech.startSeat)
-  assert.equal(getStarterSeat(speech), 1)
   assert.equal(speech.history.length, 0)
 })
 
@@ -89,24 +87,21 @@ test('确认词语的非法操作：错误座位、重复确认、错误阶段',
   expectRuleError('WRONG_PHASE', () => confirmWord(speech, 1, rng))
 })
 
-test('开始投票：只有负责人能发起，负责人是 1 号（存活时）', () => {
+test('开始投票：发言阶段可以进入投票，重复进入或错误阶段被拒绝', () => {
   const reveal = createTestGame({}, 13)
   const speech = expectSpeech(confirmAll(reveal, seeded(2)))
-  expectRuleError('INVALID_SEAT', () => beginVoting(speech, 0))
-  expectRuleError('INVALID_SEAT', () => beginVoting(speech, 6))
-  expectRuleError('NOT_VOTING_STARTER', () => beginVoting(speech, 2))
-  expectRuleError('NOT_VOTING_STARTER', () => beginVoting(speech, 5))
 
-  const voting = beginVoting(speech, 1)
+  const voting = beginVoting(speech)
   assert.equal(voting.phase, 'voting')
   assert.deepEqual(voting.ballots, [])
   assert.equal(voting.round, 1)
   assert.equal(voting.players.every((player) => player.alive), true)
   assert.equal(speech.phase, 'speech', '原状态不能被修改')
-  expectRuleError('WRONG_PHASE', () => beginVoting(voting, 1))
+  expectRuleError('WRONG_PHASE', () => beginVoting(voting))
+  expectRuleError('WRONG_PHASE', () => beginVoting(reveal))
 })
 
-test('1 号出局后：由存活玩家里编号最小的人负责开始投票，1 号不能再投票', () => {
+test('1 号出局后：下一轮发言和投票跳过出局玩家，1 号不能再投票', () => {
   let roundTwoVoting: GameState | null = null
   for (let seed = 1; seed <= 60 && roundTwoVoting === null; seed += 1) {
     const game = createTestGame({ playerCount: 5 }, seed)
@@ -125,11 +120,9 @@ test('1 号出局后：由存活玩家里编号最小的人负责开始投票，
     )
     assert.equal(nextSpeech.speech.order.includes(1), false)
     assert.equal(nextSpeech.players.find((player) => player.seat === 1)?.alive, false)
-    assert.equal(getStarterSeat(nextSpeech), 2)
-    expectRuleError('NOT_VOTING_STARTER', () => beginVoting(nextSpeech, 1))
-    expectRuleError('NOT_VOTING_STARTER', () => beginVoting(nextSpeech, 3))
 
-    const votingRoundTwo = beginVoting(nextSpeech, 2)
+    const votingRoundTwo = beginVoting(nextSpeech)
+    assert.equal(votingRoundTwo.round, 2)
     expectRuleError('SEAT_ELIMINATED', () => castVote(votingRoundTwo, 1, 3))
     roundTwoVoting = votingRoundTwo
   }
@@ -172,7 +165,7 @@ test('投票时不能投给已出局玩家', () => {
     if (game.players[0].roleId === 'undercover') continue
     const voteResult = expectVoteResult(voteOut(playToVoting(game, seeded(300 + seed)), 1))
     const nextSpeech = expectSpeech(continueAfterVote(voteResult, seeded(400 + seed)))
-    const voting = beginVoting(nextSpeech, getStarterSeat(nextSpeech))
+    const voting = beginVoting(nextSpeech)
     expectRuleError('INVALID_VOTE_TARGET', () => castVote(voting, 2, 1))
     checked = true
   }
@@ -267,10 +260,9 @@ test('平票：无人出局，进入下一轮并重新随机发言顺序', () =>
   )
   assert.equal(nextSpeech.history.length, 1)
   assert.equal(nextSpeech.history[0].tie, true)
-  assert.equal(getStarterSeat(nextSpeech), 1)
 
   // 第二轮继续正常进行：进入投票并可再次计票
-  const secondVoting = beginVoting(nextSpeech, 1)
+  const secondVoting = beginVoting(nextSpeech)
   const secondResult = expectVoteResult(voteOut(secondVoting, 3))
   assert.equal(secondResult.roundResult.round, 2)
   assert.equal(secondResult.roundResult.outSeat, 3)
@@ -329,9 +321,8 @@ test('完整对局：6 人局两名卧底依次出局，好人胜', () => {
   const secondSpeech = expectSpeech(continueAfterVote(firstResult, seeded(63)))
   assert.equal(secondSpeech.round, 2)
   assert.equal(secondSpeech.speech.order.includes(undercoverSeats[0]), false)
-  assert.equal(getStarterSeat(secondSpeech), Math.min(...aliveSeats(secondSpeech.players)))
 
-  const secondVoting = beginVoting(secondSpeech, getStarterSeat(secondSpeech))
+  const secondVoting = beginVoting(secondSpeech)
   const secondResult = expectVoteResult(voteOut(secondVoting, undercoverSeats[1]))
   assert.equal(secondResult.roundResult.outSeat, undercoverSeats[1])
   assert.equal(secondResult.roundResult.round, 2)
@@ -374,7 +365,7 @@ test('完整对局：5 人局依次投出三名平民，卧底达标获胜，白
       assert.equal(voteResult.outcome, null, `第 ${index + 1} 轮后游戏应继续`)
       const nextSpeech = expectSpeech(continueAfterVote(voteResult, seeded(80 + index)))
       assert.equal(nextSpeech.round, index + 2)
-      state = beginVoting(nextSpeech, getStarterSeat(nextSpeech))
+      state = beginVoting(nextSpeech)
     } else {
       assert.ok(voteResult.outcome)
       assert.equal(voteResult.outcome.camp, 'undercover')
@@ -410,7 +401,7 @@ test('完整对局：白板先出局，卧底随后达标获胜，不产生白�
     if (index < targets.length - 1) {
       assert.equal(voteResult.outcome, null, `第 ${index + 1} 轮后游戏应继续`)
       const nextSpeech = expectSpeech(continueAfterVote(voteResult, seeded(110 + index)))
-      state = beginVoting(nextSpeech, getStarterSeat(nextSpeech))
+      state = beginVoting(nextSpeech)
     } else {
       assert.ok(voteResult.outcome)
       assert.equal(voteResult.outcome.camp, 'undercover')
@@ -434,7 +425,7 @@ test('完整对局：白板先出局后好人获胜，白板不算获胜者', ()
   assert.equal(firstResult.outcome, null)
 
   const nextSpeech = expectSpeech(continueAfterVote(firstResult, seeded(113)))
-  state = beginVoting(nextSpeech, getStarterSeat(nextSpeech))
+  state = beginVoting(nextSpeech)
   state = voteOut(state, undercoverSeat)
   const secondResult = expectVoteResult(state)
   assert.ok(secondResult.outcome)
@@ -470,7 +461,7 @@ test('关闭白板后的 5 人局：投出卧底，好人胜且没有附加胜�
 
 test('错误阶段的操作都会被拒绝', () => {
   const reveal: RevealState = createTestGame({}, 131)
-  expectRuleError('WRONG_PHASE', () => beginVoting(reveal, 1))
+  expectRuleError('WRONG_PHASE', () => beginVoting(reveal))
   expectRuleError('WRONG_PHASE', () => castVote(reveal, 1, 2))
   expectRuleError('WRONG_PHASE', () => continueAfterVote(reveal, seeded(1)))
 
@@ -478,18 +469,18 @@ test('错误阶段的操作都会被拒绝', () => {
   expectRuleError('WRONG_PHASE', () => castVote(speech, 1, 2))
   expectRuleError('WRONG_PHASE', () => continueAfterVote(speech, seeded(1)))
 
-  const voting = beginVoting(speech, 1)
+  const voting = beginVoting(speech)
   expectRuleError('WRONG_PHASE', () => confirmWord(voting, 1, seeded(1)))
-  expectRuleError('WRONG_PHASE', () => beginVoting(voting, 1))
+  expectRuleError('WRONG_PHASE', () => beginVoting(voting))
   expectRuleError('WRONG_PHASE', () => continueAfterVote(voting, seeded(1)))
 
   const voteResult = expectVoteResult(voteOut(voting, 2))
-  expectRuleError('WRONG_PHASE', () => beginVoting(voteResult, 1))
+  expectRuleError('WRONG_PHASE', () => beginVoting(voteResult))
   expectRuleError('WRONG_PHASE', () => castVote(voteResult, 1, 2))
 
   const after = continueAfterVote(voteResult, seeded(133))
   if (after.phase === 'result') {
-    expectRuleError('WRONG_PHASE', () => beginVoting(after, 1))
+    expectRuleError('WRONG_PHASE', () => beginVoting(after))
     expectRuleError('WRONG_PHASE', () => castVote(after, 1, 2))
     expectRuleError('WRONG_PHASE', () => continueAfterVote(after, seeded(1)))
   } else {
@@ -505,7 +496,7 @@ test('引擎不修改传入的状态（深冻结状态也能正常推进）', ()
   for (const seat of seats) {
     state = deepFreeze(confirmWord(state, seat, rng))
   }
-  state = deepFreeze(beginVoting(expectSpeech(state), getStarterSeat(state)))
+  state = deepFreeze(beginVoting(expectSpeech(state)))
   const voting = expectVoting(state)
   const alive = aliveSeats(voting.players)
   let current: GameState = voting
@@ -630,7 +621,7 @@ test('随机自动对局：3–12 人在多组随机种子下都能正常结束�
         steps += 1
         assert.ok(steps < 2000, `对局步数过多：${playerCount} 人，种子 ${seed}`)
         if (state.phase === 'speech') {
-          state = beginVoting(state, getStarterSeat(state))
+          state = beginVoting(state)
         } else if (state.phase === 'voting') {
           const alive = aliveSeats(state.players)
           for (const voter of shuffle(alive, rng)) {
@@ -658,7 +649,7 @@ test('白板存活时，5 人局自动对局的所有结局都符合规则（穷
     let state: GameState = confirmAll(game, rng)
     while (state.phase !== 'result') {
       if (state.phase === 'speech') {
-        state = beginVoting(state, getStarterSeat(state))
+        state = beginVoting(state)
       } else if (state.phase === 'voting') {
         const alive = aliveSeats(state.players)
         for (const voter of shuffle(alive, rng)) {
@@ -708,7 +699,7 @@ test('6 人局自动对局：白板相关胜负全部走通（含白板存活与
       guard += 1
       assert.ok(guard < 2000)
       if (state.phase === 'speech') {
-        state = beginVoting(state, getStarterSeat(state))
+        state = beginVoting(state)
       } else if (state.phase === 'voting') {
         const alive = aliveSeats(state.players)
         const voters = shuffle(alive, rng)

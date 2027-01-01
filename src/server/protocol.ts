@@ -84,7 +84,6 @@ export type ErrorCode =
   // 以下错误码直接来自规则内核的 GameRuleError，经服务端原样返回给操作者。
   | 'WRONG_PHASE'
   | 'ALREADY_CONFIRMED'
-  | 'NOT_VOTING_STARTER'
   | 'SEAT_ELIMINATED'
   | 'INVALID_VOTE_TARGET'
   | 'SELF_VOTE'

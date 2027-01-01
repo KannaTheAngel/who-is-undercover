@@ -8,7 +8,6 @@ import {
   continueAfterVote,
   createGame,
   createSeededRng,
-  getStarterSeat,
   type GameOptions,
   type GameRuleErrorCode,
   type GameState,
@@ -40,13 +39,13 @@ export function confirmAll(state: GameState, rng: Rng = seeded(99)): GameState {
   return current
 }
 
-/** 从 reveal 或 speech 阶段进入投票阶段，由规则允许的负责人发起。 */
+/** 从 reveal 或 speech 阶段进入投票阶段。 */
 export function playToVoting(state: GameState, rng: Rng = seeded(99)): VotingState {
   const confirmed = state.phase === 'reveal' ? confirmAll(state, rng) : state
   if (confirmed.phase !== 'speech') {
     throw new Error(`playToVoting 需要 reveal 或 speech 阶段，当前是 ${confirmed.phase}`)
   }
-  return beginVoting(confirmed, getStarterSeat(confirmed))
+  return beginVoting(confirmed)
 }
 
 export function castBallots(

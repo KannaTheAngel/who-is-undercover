@@ -96,15 +96,14 @@ function makeReveal(
 function makeSpeech(
   seat: number,
   options: {
-    order?: number[]
-    starterSeat?: number
+    aliveSeats?: number[]
+    startSeat?: number
     direction?: SpeakingDirection
     round?: number
   } = {},
 ): SpeechView {
-  const order = options.order ?? [1, 2, 3, 4, 5]
-  const starterSeat = options.starterSeat ?? order[0]
-  const alive = order.includes(seat)
+  const aliveSeats = options.aliveSeats ?? [1, 2, 3, 4, 5]
+  const alive = aliveSeats.includes(seat)
   return {
     phase: 'speech',
     playerCount: 5,
@@ -112,16 +111,13 @@ function makeSpeech(
     you: { seat, alive, confirmed: true, card: cardOf(['牛奶']) },
     seats: [1, 2, 3, 4, 5].map((candidate) => ({
       seat: candidate,
-      alive: order.includes(candidate),
+      alive: aliveSeats.includes(candidate),
       confirmed: true,
     })),
     speech: {
-      startSeat: order[0],
+      startSeat: options.startSeat ?? aliveSeats[0],
       direction: options.direction ?? 'clockwise',
-      order,
     },
-    starterSeat,
-    canBeginVoting: alive && seat === starterSeat,
   }
 }
 
@@ -208,15 +204,12 @@ function makeVoteResult(
   options: {
     result?: Partial<VoteResultView['result']>
     outcome?: GameOutcome | null
-    starterSeat?: number
-    canContinue?: boolean
     aliveSeats?: number[]
     words?: string[] | null
   } = {},
 ): VoteResultView {
   const aliveSeats = options.aliveSeats ?? [1, 3, 4, 5]
   const alive = aliveSeats.includes(seat)
-  const starterSeat = options.starterSeat ?? 1
   const defaultWords: string[] | null = seat === 2 ? ['豆浆'] : seat === 5 ? null : ['牛奶']
   return {
     phase: 'voteResult',
@@ -246,8 +239,6 @@ function makeVoteResult(
       ...options.result,
     },
     outcome: options.outcome ?? null,
-    starterSeat,
-    canContinue: options.canContinue ?? (alive && seat === starterSeat),
   }
 }
 
@@ -389,45 +380,61 @@ test('发牌确认：已确认后隐藏词卡并可展开查看，进度随人�
   assert.match(blankShown, /白板 · 没有词语，存活到游戏结束就获胜/)
 })
 
-test('发言阶段：展示发言顺序、方向与负责人按钮（负责人/其他人/出局者）', () => {
-  const order = [3, 4, 5, 1, 2]
-  const hostRoom = makeRoom(makeSpeech(1, { order, starterSeat: 1 }))
-  const hostHtml = renderGame(hostRoom, UI_IDLE)
+test('发言阶段：只展示起始玩家与方向，不展示完整顺序；只有房主有开始投票按钮', () => {
+  const hostHtml = renderGame(makeRoom(makeSpeech(1, { startSeat: 3 })), UI_IDLE)
   assert.match(hostHtml, /第 1 轮 · 发言/)
   assert.match(hostHtml, /第 1 轮发言/)
   assert.match(hostHtml, /从 <strong>3 号 小红<\/strong> 开始，顺时针发言/)
-  assert.equal((hostHtml.match(/class="order-item/g) ?? []).length, 5)
-  assert.match(hostHtml, /顺序[\s\S]*?3 号[\s\S]*?小红/)
+  assert.match(hostHtml, /由房主点击“开始投票”/)
   assert.match(hostHtml, /data-action="beginVoting"/)
   assert.match(hostHtml, /开始投票<\/button>/)
+  // 不再渲染完整顺序列表，也不会按顺序列出其他玩家
+  assert.equal(hostHtml.includes('order-list'), false)
+  assert.equal(hostHtml.includes('order-item'), false)
+  assert.equal(hostHtml.includes('4 号 小刚'), false)
+  assert.equal(hostHtml.includes('5 号 小美'), false)
 
-  const otherHtml = renderGame(
-    makeRoom(makeSpeech(2, { order, starterSeat: 1 })),
-    UI_IDLE,
-  )
+  const otherHtml = renderGame(makeRoom(makeSpeech(2, { startSeat: 3 })), UI_IDLE)
   assert.equal(otherHtml.includes('data-action="beginVoting"'), false)
-  assert.match(otherHtml, /发言结束后，请 1 号 房主 点击「开始投票」/)
+  assert.match(
+    otherHtml,
+    /按实际座位的顺时针方向依次发言，所有人发完后等待房主点击「开始投票」/,
+  )
 
   const reverseHtml = renderGame(
-    makeRoom(makeSpeech(1, { order, starterSeat: 1, direction: 'counterclockwise' })),
+    makeRoom(makeSpeech(1, { startSeat: 3, direction: 'counterclockwise' })),
     UI_IDLE,
   )
   assert.match(reverseHtml, /从 <strong>3 号 小红<\/strong> 开始，逆时针发言/)
+  assert.match(reverseHtml, /按实际座位的逆时针方向依次发言/)
 
-  const outRoom = makeRoom(makeSpeech(3, { order: [1, 2, 4, 5], starterSeat: 1 }))
-  const outHtml = renderGame(outRoom, UI_IDLE)
-  assert.match(outHtml, /你已出局/)
-  assert.match(outHtml, /等待 1 号 房主 点击「开始投票」/)
-  assert.equal((outHtml.match(/class="order-item/g) ?? []).length, 4)
-  assert.match(outHtml, /已出局/)
-  assert.equal(outHtml.includes('data-action="toggleWord"'), false)
-  assert.equal(outHtml.includes('data-action="beginVoting"'), false)
-
-  // 发言阶段也可以展开自己的词
-  const peekHtml = renderGame(
-    makeRoom(makeSpeech(2, { order: [2, 1, 3, 4, 5], starterSeat: 2 })),
-    { selectedVote: null, wordVisible: true },
+  // 已出局的普通玩家：只能旁观并等待房主
+  const outHtml = renderGame(
+    makeRoom(makeSpeech(3, { aliveSeats: [1, 2, 4, 5], startSeat: 1 })),
+    UI_IDLE,
   )
+  assert.match(outHtml, /你已出局/)
+  assert.match(outHtml, /从 <strong>1 号 房主<\/strong> 开始，顺时针发言/)
+  assert.match(outHtml, /你已出局，等待房主点击「开始投票」/)
+  assert.equal(outHtml.includes('data-action="beginVoting"'), false)
+  assert.equal(outHtml.includes('data-action="toggleWord"'), false)
+  assert.equal(outHtml.includes('order-item'), false)
+
+  // 房主即使已经出局，仍然可以点击“开始投票”，只是不再显示词卡
+  const outHostHtml = renderGame(
+    makeRoom(makeSpeech(1, { aliveSeats: [2, 3, 4, 5], startSeat: 2 })),
+    UI_IDLE,
+  )
+  assert.match(outHostHtml, /你已出局/)
+  assert.match(outHostHtml, /从 <strong>2 号 小明<\/strong> 开始，顺时针发言/)
+  assert.match(outHostHtml, /data-action="beginVoting"/)
+  assert.equal(outHostHtml.includes('data-action="toggleWord"'), false)
+
+  // 发言阶段房主也可以展开自己的词
+  const peekHtml = renderGame(makeRoom(makeSpeech(1, { startSeat: 3 })), {
+    selectedVote: null,
+    wordVisible: true,
+  })
   assert.match(peekHtml, /data-action="beginVoting"/)
   assert.match(peekHtml, /牛奶/)
 })
@@ -516,19 +523,36 @@ test('投票结果：出局身份、得票、明细、保密与“继续”权�
   assert.match(peeked, /牛奶/)
   assert.match(peeked, /收起/)
 
-  // 不是负责人：没有按钮，显示在等谁
+  // 不是房主：没有继续按钮，显示在等房主
   const waiting = renderGame(makeRoom(makeVoteResult(3)), UI_IDLE)
   assert.equal(waiting.includes('data-action="continueGame"'), false)
-  assert.match(waiting, /等待 1 号 房主 点击「进入第 2 轮发言」/)
+  assert.match(waiting, /等待房主点击「进入第 2 轮发言」/)
   assert.equal(waiting.includes('牛奶'), false)
 
-  // 已出局的人：不显示词卡，但能看到结果并在等待
+  // 已出局的普通玩家：不显示词卡，但能看到结果并在等待房主
   const outView = renderGame(makeRoom(makeVoteResult(2)), UI_IDLE)
   assert.match(outView, /已出局/)
   assert.equal(outView.includes('data-action="toggleWord"'), false)
   assert.equal(outView.includes('data-action="continueGame"'), false)
-  assert.match(outView, /等待 1 号 房主 点击「进入第 2 轮发言」/)
+  assert.match(outView, /等待房主点击「进入第 2 轮发言」/)
   assert.equal(outView.includes('豆浆'), false)
+
+  // 房主已经被投出：仍然有“继续/查看结算”按钮，只是没有词卡
+  const outHostView = renderGame(
+    makeRoom(
+      makeVoteResult(1, {
+        aliveSeats: [2, 3, 4, 5],
+        result: { outSeat: 1, outRoleId: 'civilian', outRoleName: '平民', topSeats: [1] },
+      }),
+    ),
+    UI_IDLE,
+  )
+  assert.match(outHostView, /已出局/)
+  assert.match(outHostView, /1 号 房主 出局/)
+  assert.match(outHostView, /身份：<strong class="role-name role-civilian">平民<\/strong>/)
+  assert.match(outHostView, /data-action="continueGame"/)
+  assert.match(outHostView, /进入第 2 轮发言<\/button>/)
+  assert.equal(outHostView.includes('data-action="toggleWord"'), false)
 
   // 已经分出胜负：显示本局结束横幅与“查看结算”
   const outcome: GameOutcome = {
@@ -548,14 +572,21 @@ test('投票结果：出局身份、得票、明细、保密与“继续”权�
   assert.match(finished, /查看结算<\/button>/)
   assert.equal(finished.includes('进入第 2 轮发言'), false)
   assert.equal(finished.includes('牛奶'), false)
+
+  // 不是房主时：已分胜负也只显示在等房主点击“查看结算”
+  const finishedWaiting = renderGame(
+    makeRoom(makeVoteResult(3, { outcome })),
+    UI_IDLE,
+  )
+  assert.equal(finishedWaiting.includes('data-action="continueGame"'), false)
+  assert.match(finishedWaiting, /等待房主点击「查看结算」/)
+  assert.match(finishedWaiting, /本局结束/)
 })
 
-test('投票结果平票：无人出局、不显示身份、仍由负责人继续', () => {
-  const room = makeRoom(
-    makeVoteResult(5, {
-      aliveSeats: [1, 2, 3, 4, 5],
-      starterSeat: 1,
-      result: {
+test('投票结果平票：无人出局、不显示身份；房主可以继续，其他人等待房主', () => {
+  const tieOptions = {
+    aliveSeats: [1, 2, 3, 4, 5],
+    result: {
         tie: true,
         outSeat: null,
         outRoleId: null,
@@ -576,17 +607,22 @@ test('投票结果平票：无人出局、不显示身份、仍由负责人继�
           { voter: 5, target: 3 },
         ],
       },
-    }),
-  )
-  const html = renderGame(room, UI_IDLE)
+  }
+  const html = renderGame(makeRoom(makeVoteResult(5, tieOptions)), UI_IDLE)
   assert.match(html, /outcome-line is-tie/)
   assert.match(html, /平票，无人出局/)
   assert.match(html, /得票最高的是 1 号 房主、2 号 小明/)
   assert.equal(html.includes('role-name'), false)
   assert.equal((html.match(/class="tally-row is-top"/g) ?? []).length, 2)
   assert.equal(html.includes('data-action="continueGame"'), false)
-  assert.match(html, /等待 1 号 房主 点击「进入第 2 轮发言」/)
+  assert.match(html, /等待房主点击「进入第 2 轮发言」/)
   assert.equal(html.includes('end-banner'), false)
+
+  // 房主看到继续按钮
+  const hostHtml = renderGame(makeRoom(makeVoteResult(1, tieOptions)), UI_IDLE)
+  assert.match(hostHtml, /平票，无人出局/)
+  assert.match(hostHtml, /data-action="continueGame"/)
+  assert.match(hostHtml, /进入第 2 轮发言<\/button>/)
 })
 
 test('结算：好人胜且白板存活——个人胜负、双方词语、全员身份与逐轮投票', () => {

@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type {
-  PlayerView,
-  ResultView,
-  RevealView,
-  SpeechView,
-  VoteResultView,
-  VotingView,
+import {
+  createGame,
+  createSeededRng,
+  type PlayerView,
+  type ResultView,
+  type RevealView,
+  type SpeechView,
+  type VoteResultView,
+  type VotingView,
 } from '../../game/index.ts'
 import type { ErrorCode, RoomView } from '../protocol.ts'
 import {
@@ -17,8 +19,11 @@ import {
   type TestServer,
 } from './testClient.ts'
 
-async function withServer(run: (testServer: TestServer) => Promise<void>): Promise<void> {
-  const testServer = await startTestServer()
+async function withServer(
+  run: (testServer: TestServer) => Promise<void>,
+  overrides: Parameters<typeof startTestServer>[0] = {},
+): Promise<void> {
+  const testServer = await startTestServer(overrides)
   try {
     await run(testServer)
   } finally {
@@ -256,20 +261,25 @@ test('3 人局完整流程：确认 → 发言 → 投票出卧底 → 结算 �
       const speechViews = (
         await sendAndCollect(c3, clients, { type: 'confirmWord' }, (room) => room.game?.phase === 'speech')
       ).map((view) => gameOf(view) as SpeechView)
+      const speechAnnouncement = speechViews[0].speech
+      assert.ok([1, 2, 3].includes(speechAnnouncement.startSeat))
+      assert.ok(['clockwise', 'counterclockwise'].includes(speechAnnouncement.direction))
       for (let index = 0; index < speechViews.length; index += 1) {
         const game = speechViews[index]
         assert.equal(game.phase, 'speech')
         assert.equal(game.round, 1)
-        assert.equal(game.starterSeat, 1)
-        assert.equal(game.canBeginVoting, index === 0)
-        assert.deepEqual([...game.speech.order].sort((a, b) => a - b), [1, 2, 3])
-        assert.equal(game.speech.order[0], game.speech.startSeat)
-        assert.deepEqual(game.speech, speechViews[0].speech)
+        // 只公布起点与方向，不泄露完整顺序或投票负责人字段
+        assert.deepEqual(game.speech, speechAnnouncement)
+        assert.deepEqual(Object.keys(game.speech).sort(), ['direction', 'startSeat'])
+        assert.equal('order' in game.speech, false)
+        assert.equal('starterSeat' in game, false)
+        assert.equal('canBeginVoting' in game, false)
         assertNoOtherWordBeforeResult({ ...views[index], game }, layout, 'speech')
       }
 
-      // 发言阶段：只有 1 号可以开始投票
-      await expectErrorFor(c2, { type: 'beginVoting' }, 'NOT_VOTING_STARTER')
+      // 发言阶段：只有房主可以开始投票（即使房主已经出局也仍然可以操作）
+      await expectErrorFor(c2, { type: 'beginVoting' }, 'NOT_HOST')
+      await expectErrorFor(c3, { type: 'beginVoting' }, 'NOT_HOST')
       await expectErrorFor(c1, { type: 'confirmWord' }, 'WRONG_PHASE')
 
       const votingViews = (
@@ -334,8 +344,8 @@ test('3 人局完整流程：确认 → 发言 → 投票出卧底 → 结算 �
         assert.equal(game.result.voterCount, 3)
         assert.equal(game.result.ballots.length, 3)
         assert.equal(game.result.ballots.find((ballot) => ballot.voter === undercoverSeat)?.target, votes.get(undercoverSeat))
-        assert.equal(game.starterSeat, Math.min(...layout.civilianSeats))
-        assert.equal(game.canContinue, index + 1 === Math.min(...layout.civilianSeats))
+        assert.equal('starterSeat' in game, false)
+        assert.equal('canContinue' in game, false)
         assert.ok(game.outcome)
         assert.equal(game.outcome.camp, 'good')
         assert.equal(game.outcome.reason, 'all-undercovers-out')
@@ -348,17 +358,12 @@ test('3 人局完整流程：确认 → 发言 → 投票出卧底 → 结算 �
         assertNoOtherWordBeforeResult(view, layout, 'voteResult')
       }
 
-      // 继续 / 查看结算：只有存活玩家里编号最小的人可以点（如果 1 号就是卧底，则顺延给下一位）
-      const resultStarter = Math.min(...layout.civilianSeats)
-      const resultNonStarter = layout.civilianSeats.find((seat) => seat !== resultStarter)!
-      await expectErrorFor(
-        clients[resultNonStarter - 1],
-        { type: 'continueGame' },
-        'NOT_VOTING_STARTER',
-      )
+      // 继续 / 查看结算：只有房主可以点（即使房主就是被投出的卧底也可以继续）
+      await expectErrorFor(c2, { type: 'continueGame' }, 'NOT_HOST')
+      await expectErrorFor(c3, { type: 'continueGame' }, 'NOT_HOST')
       const resultViews = (
         await sendAndCollect(
-          clients[resultStarter - 1],
+          c1,
           clients,
           { type: 'continueGame' },
           (room) => room.game?.phase === 'result',
@@ -427,7 +432,7 @@ test('3 人局完整流程：确认 → 发言 → 投票出卧底 → 结算 �
   })
 })
 
-test('3 人局平票：无人出局、不产生胜负；负责人继续后进入第 2 轮发言', async () => {
+test('3 人局平票：无人出局、不产生胜负；房主继续后进入第 2 轮发言', async () => {
   await withServer(async ({ wsUrl }) => {
     const { clients, views } = await setupPlaying(wsUrl, 3)
     const [c1, c2] = clients
@@ -456,22 +461,22 @@ test('3 人局平票：无人出局、不产生胜负；负责人继续后进入
         assert.equal(game.result.outRoleName, null)
         assert.ok(game.result.tally.every((entry) => entry.votes === 1))
         assert.equal(game.outcome, null)
-        assert.equal(game.starterSeat, 1)
-        assert.equal(game.canContinue, index === 0)
         assert.ok(game.seats.every((seat) => seat.alive))
         assertNoOtherWordBeforeResult(voteResultViews[index], layout, 'tie-voteResult')
+        assert.equal('starterSeat' in game, false)
+        assert.equal('canContinue' in game, false)
       }
 
-      await expectErrorFor(c2, { type: 'continueGame' }, 'NOT_VOTING_STARTER')
+      await expectErrorFor(c2, { type: 'continueGame' }, 'NOT_HOST')
       const speechRoundTwo = (
         await sendAndCollect(c1, clients, { type: 'continueGame' }, (room) => room.game?.phase === 'speech')
       ).map((view) => gameOf(view) as SpeechView)
-      for (let index = 0; index < speechRoundTwo.length; index += 1) {
-        const game = speechRoundTwo[index]
+      const roundTwoSpeech = speechRoundTwo[0].speech
+      assert.deepEqual(Object.keys(roundTwoSpeech).sort(), ['direction', 'startSeat'])
+      for (const game of speechRoundTwo) {
         assert.equal(game.round, 2)
-        assert.equal(game.starterSeat, 1)
-        assert.equal(game.canBeginVoting, index === 0)
-        assert.deepEqual([...game.speech.order].sort((a, b) => a - b), [1, 2, 3])
+        assert.deepEqual(game.speech, roundTwoSpeech)
+        assert.equal('order' in game.speech, false)
       }
 
       // 第 2 轮：正常投出一个人
@@ -522,11 +527,10 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
 
       for (let index = 0; index < civilians.length; index += 1) {
         const target = civilians[index]
-        const starter = Math.min(...alive)
 
-        // 开局发言：由存活最小编号开始投票
+        // 每轮发言结束后都由房主点击开始投票（房主即使已经出局也仍然可以操作）
         await sendAndCollect(
-          clients[starter - 1],
+          clients[0],
           clients,
           { type: 'beginVoting' },
           (room) => room.game?.phase === 'voting' && (room.game as VotingView).round === round,
@@ -570,7 +574,6 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
         }
 
         alive = alive.filter((seat) => seat !== target)
-        const nextStarter = Math.min(...alive)
 
         for (let seatIndex = 0; seatIndex < lastResultViews.length; seatIndex += 1) {
           const view = lastResultViews[seatIndex]
@@ -580,11 +583,8 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
           assert.equal(game.result.outRoleId, 'civilian')
           assert.equal(game.result.outRoleName, '平民')
           assert.equal(game.result.tie, false)
-          assert.equal(game.starterSeat, nextStarter)
-          assert.ok(
-            game.canContinue === (view.you.seat === nextStarter),
-            '只有新的负责人可以继续',
-          )
+          assert.equal('starterSeat' in game, false)
+          assert.equal('canContinue' in game, false)
           assert.deepEqual(
             game.seats.filter((seat) => seat.alive).map((seat) => seat.seat),
             alive,
@@ -612,39 +612,35 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
         }
 
         if (index < civilians.length - 1) {
-          // 非负责人不能继续
-          const someNonStarter = alive.find((seat) => seat !== nextStarter)!
-          await expectErrorFor(clients[someNonStarter - 1], { type: 'continueGame' }, 'NOT_VOTING_STARTER')
+          // 只有房主可以继续，其他人收到 NOT_HOST
+          await expectErrorFor(clients[1], { type: 'continueGame' }, 'NOT_HOST')
           const nextSpeech = (
             await sendAndCollect(
-              clients[nextStarter - 1],
+              clients[0],
               clients,
               { type: 'continueGame' },
               (room) => room.game?.phase === 'speech' && (room.game as SpeechView).round === round + 1,
             )
           ).map((view) => gameOf(view) as SpeechView)
+          const nextAnnouncement = nextSpeech[0].speech
+          assert.deepEqual(Object.keys(nextAnnouncement).sort(), ['direction', 'startSeat'])
+          assert.ok(alive.includes(nextAnnouncement.startSeat), '发言起点必须是存活玩家')
           for (const game of nextSpeech) {
             assert.equal(game.round, round + 1)
-            assert.deepEqual(
-              [...game.speech.order].sort((a, b) => a - b),
-              alive,
-            )
-            assert.equal(game.starterSeat, nextStarter)
+            assert.deepEqual(game.speech, nextAnnouncement)
+            assert.equal('order' in game.speech, false)
+            assert.equal('starterSeat' in game, false)
+            assert.equal('canBeginVoting' in game, false)
           }
           round += 1
         }
       }
 
-      // 最终继续：进入结算
-      const finalStarter = Math.min(...alive)
-      await expectErrorFor(
-        clients[alive.find((seat) => seat !== finalStarter)! - 1],
-        { type: 'continueGame' },
-        'NOT_VOTING_STARTER',
-      )
+      // 最终继续：非房主仍然不能操作；房主（即使本轮被投出）点击后进入结算
+      await expectErrorFor(clients[1], { type: 'continueGame' }, 'NOT_HOST')
       const resultViews = (
         await sendAndCollect(
-          clients[finalStarter - 1],
+          clients[0],
           clients,
           { type: 'continueGame' },
           (room) => room.game?.phase === 'result',
@@ -690,10 +686,11 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
         assert.ok(serialized.includes(layout.undercoverWord))
       }
 
-      // 结算阶段不是“继续”，也不是“下一局”的合法时机以外的操作
+      // 结算阶段：开始投票、确认、继续都不是合法操作；非房主操作仍优先提示 NOT_HOST
       await expectErrorFor(clients[0], { type: 'beginVoting' }, 'WRONG_PHASE')
       await expectErrorFor(clients[1], { type: 'confirmWord' }, 'WRONG_PHASE')
-      await expectErrorFor(clients[1], { type: 'continueGame' }, 'WRONG_PHASE')
+      await expectErrorFor(clients[0], { type: 'continueGame' }, 'WRONG_PHASE')
+      await expectErrorFor(clients[1], { type: 'continueGame' }, 'NOT_HOST')
 
       // 房主在结算页可以结束对局回到大厅（重置准备状态）
       const lobbyViews = await sendAndCollect(
@@ -713,7 +710,7 @@ test('5 人局卧底胜：逐轮投出平民 → 白板存活并列胜利 → �
   })
 })
 
-test('对局动作校验：阶段不对、自投、非法目标、非负责人、离线时不能开下一局', async () => {
+test('对局动作校验：阶段不对、自投、非法目标、非房主操作流程、离线时不能开下一局', async () => {
   await withServer(async ({ wsUrl }) => {
     // 开局前（大厅）所有对局动作都被拒绝
     const { client: lobbyHost, room: lobbyRoom } = await createRoomWithClient(wsUrl, {
@@ -760,8 +757,8 @@ test('对局动作校验：阶段不对、自投、非法目标、非负责人�
       await expectErrorFor(c1, { type: 'castVote', target: 2 }, 'WRONG_PHASE')
       await expectErrorFor(c1, { type: 'continueGame' }, 'WRONG_PHASE')
       await expectErrorFor(c1, { type: 'nextGame' }, 'WRONG_PHASE')
-      await expectErrorFor(c2, { type: 'beginVoting' }, 'NOT_VOTING_STARTER')
-      await expectErrorFor(c3, { type: 'beginVoting' }, 'NOT_VOTING_STARTER')
+      await expectErrorFor(c2, { type: 'beginVoting' }, 'NOT_HOST')
+      await expectErrorFor(c3, { type: 'beginVoting' }, 'NOT_HOST')
 
       await sendAndCollect(c1, clients, { type: 'beginVoting' }, (room) => room.game?.phase === 'voting')
 
@@ -801,25 +798,17 @@ test('对局动作校验：阶段不对、自投、非法目标、非负责人�
       for (const client of clients) {
         voteResultViews.push(await client.nextRoom((room) => room.game?.phase === 'voteResult'))
       }
-      const starterSeat = (voteResultViews[0].game as VoteResultView).starterSeat
-      const nonStarterAlive = (voteResultViews[0].game as VoteResultView).seats
-        .filter((seat) => seat.alive && seat.seat !== starterSeat)
-        .map((seat) => seat.seat)[0]
-      assert.ok(nonStarterAlive !== undefined)
+      assert.ok(voteResultViews.every((view) => view.game?.phase === 'voteResult'))
 
       await expectErrorFor(c1, { type: 'confirmWord' }, 'WRONG_PHASE')
       await expectErrorFor(c1, { type: 'beginVoting' }, 'WRONG_PHASE')
       await expectErrorFor(c1, { type: 'castVote', target: 2 }, 'WRONG_PHASE')
       await expectErrorFor(c1, { type: 'nextGame' }, 'WRONG_PHASE')
-      await expectErrorFor(
-        clients[nonStarterAlive - 1],
-        { type: 'continueGame' },
-        'NOT_VOTING_STARTER',
-      )
+      await expectErrorFor(c2, { type: 'continueGame' }, 'NOT_HOST')
 
-      // 负责人继续 → 结算
+      // 房主继续 → 结算（房主即使已经被投出也可以继续）
       await sendAndCollect(
-        clients[starterSeat - 1],
+        c1,
         clients,
         { type: 'continueGame' },
         (room) => room.game?.phase === 'result',
@@ -847,7 +836,7 @@ test('对局动作校验：阶段不对、自投、非法目标、非负责人�
   })
 })
 
-test('对局中断线重连：回到原来的阶段、相同的发言顺序与自己的视图', async () => {
+test('对局中断线重连：回到原来的阶段、相同的发言起点与方向、自己的视图', async () => {
   await withServer(async ({ wsUrl }) => {
     const { clients, tokens } = await setupPlaying(wsUrl, 3)
     const [c1, c2, c3] = clients
@@ -884,7 +873,9 @@ test('对局中断线重连：回到原来的阶段、相同的发言顺序与�
       const speechGame = againView.game as SpeechView
       assert.equal(speechGame.round, 1)
       assert.deepEqual(speechGame.speech, speechBefore)
-      assert.equal(speechGame.canBeginVoting, false)
+      assert.deepEqual(Object.keys(speechGame.speech).sort(), ['direction', 'startSeat'])
+      assert.equal('order' in speechGame.speech, false)
+      assert.equal('canBeginVoting' in speechGame, false)
       assertNoOtherWordBeforeResult(againView, layout, 'reconnected-speech')
 
       // 仍然可以正常继续游戏：1 号开始投票，2 号投出自己的一票
@@ -897,6 +888,145 @@ test('对局中断线重连：回到原来的阶段、相同的发言顺序与�
       )
       assert.equal((afterVote[1].game as VotingView).hasVoted, true)
       again.close()
+    } finally {
+      for (const client of clients) client.close()
+    }
+  })
+})
+
+test('房主被投出后仍然可以开始投票和继续；普通玩家不能操作', async () => {
+  // 5 人局里找一个让 1 号（房主）是平民的种子，这样第一轮把房主投出后游戏仍会继续。
+  let seed = 1
+  for (; seed <= 500; seed += 1) {
+    const game = createGame(createSeededRng(seed), { playerCount: 5 })
+    if (game.players.find((player) => player.seat === 1)?.roleId === 'civilian') break
+  }
+  assert.ok(seed <= 500)
+
+  await withServer(
+    async ({ wsUrl }) => {
+      const { clients, views } = await setupPlaying(wsUrl, 5)
+      const [c1, c2] = clients
+      try {
+        const layout = analyzeReveal(views)
+        assert.ok(layout.civilianSeats.includes(1), '1 号房主应是平民')
+        await confirmAll(clients)
+
+        // 第一轮发言结束由房主开始投票
+        await sendAndCollect(c1, clients, { type: 'beginVoting' }, (room) => room.game?.phase === 'voting')
+
+        // 所有人把房主投出（房主自己投 2 号）
+        const roundOne = await castVotesAndWait(
+          clients,
+          [
+            [1, 2],
+            [2, 1],
+            [3, 1],
+            [4, 1],
+            [5, 1],
+          ],
+          (room) => room.game?.phase === 'voteResult' && (room.game as VoteResultView).result.ballots.length === 5,
+        )
+        for (const view of roundOne) {
+          const game = gameOf(view) as VoteResultView
+          assert.equal(game.round, 1)
+          assert.equal(game.result.outSeat, 1)
+          assert.equal(game.result.outRoleId, 'civilian')
+          assert.equal(game.outcome, null, '只出局一名平民，5 人局继续')
+          assert.equal(game.seats[0].alive, false)
+        }
+
+        // 房主已经出局：仍然可以继续；普通玩家不能
+        await expectErrorFor(c2, { type: 'continueGame' }, 'NOT_HOST')
+        const speechRoundTwo = (
+          await sendAndCollect(c1, clients, { type: 'continueGame' }, (room) => room.game?.phase === 'speech')
+        ).map((view) => gameOf(view) as SpeechView)
+        assert.ok(speechRoundTwo.every((game) => game.round === 2))
+        assert.equal(speechRoundTwo[0].you.alive, false)
+
+        await expectErrorFor(c2, { type: 'beginVoting' }, 'NOT_HOST')
+        const votingRoundTwo = (
+          await sendAndCollect(c1, clients, { type: 'beginVoting' }, (room) => room.game?.phase === 'voting')
+        ).map((view) => gameOf(view) as VotingView)
+        for (let index = 0; index < votingRoundTwo.length; index += 1) {
+          assert.equal(votingRoundTwo[index].round, 2)
+          assert.equal(votingRoundTwo[index].ballotsCast, 0)
+          if (index === 0) {
+            assert.equal(votingRoundTwo[index].you.alive, false)
+            assert.deepEqual(votingRoundTwo[index].candidates, [])
+          } else {
+            assert.equal(votingRoundTwo[index].candidates.includes(1), false, '不能投给已出局的房主')
+          }
+        }
+      } finally {
+        for (const client of clients) client.close()
+      }
+    },
+    { rngFactory: () => createSeededRng(seed) },
+  )
+})
+
+test('房主离线顺延：新一任房主控制开始投票和继续，原房主重连后失去房主权限', async () => {
+  await withServer(async ({ wsUrl }) => {
+    const { clients, tokens } = await setupPlaying(wsUrl, 3)
+    const [c1, c2, c3] = clients
+    try {
+      await confirmAll(clients)
+
+      // 房主 1 号离线：房主顺延给编号最小的在线玩家 2 号
+      c1.close()
+      const newHostView = await c2.nextRoom(
+        (room) => room.hostSeat === 2 && room.players[0].online === false,
+      )
+      await c3.nextRoom((room) => room.hostSeat === 2 && room.players[0].online === false)
+      assert.equal(newHostView.you.host, true)
+      assert.equal(newHostView.game?.phase, 'speech')
+
+      // 新房主 2 号可以开始投票
+      await sendAndCollect(c2, [c2, c3], { type: 'beginVoting' }, (room) => room.game?.phase === 'voting')
+
+      // 原房主重连：回到 1 号座位，但不再是房主
+      const oldHost = await connectTestClient(wsUrl)
+      oldHost.send({ type: 'rejoinRoom', code: newHostView.code, token: tokens[0] })
+      await c2.nextRoom((room) => room.players[0].online === true)
+      await c3.nextRoom((room) => room.players[0].online === true)
+      const oldHostView = await oldHost.nextRoom((room) => room.players[0].online === true)
+      assert.equal(oldHostView.you.host, false)
+      assert.equal(oldHostView.hostSeat, 2)
+      assert.equal(oldHostView.players[1].isHost, true)
+
+      // 三人各得一票，平票进入 voteResult
+      const voteResultViews = await castVotesAndWait(
+        [oldHost, c2, c3],
+        [
+          [1, 2],
+          [2, 3],
+          [3, 1],
+        ],
+        (room) => room.game?.phase === 'voteResult',
+      )
+      for (const view of voteResultViews) {
+        const game = gameOf(view) as VoteResultView
+        assert.equal(game.result.tie, true)
+        assert.equal(game.outcome, null)
+      }
+
+      // 原房主不能继续；新一任房主 2 号可以继续
+      await expectErrorFor(oldHost, { type: 'continueGame' }, 'NOT_HOST')
+      const nextSpeech = await sendAndCollect(
+        c2,
+        [oldHost, c2, c3],
+        { type: 'continueGame' },
+        (room) => room.game?.phase === 'speech',
+      )
+      for (const view of nextSpeech) {
+        const game = gameOf(view) as SpeechView
+        assert.equal(game.round, 2)
+        assert.equal((view.game as SpeechView).you.seat, view.you.seat)
+      }
+      await expectErrorFor(oldHost, { type: 'beginVoting' }, 'NOT_HOST')
+
+      oldHost.close()
     } finally {
       for (const client of clients) client.close()
     }

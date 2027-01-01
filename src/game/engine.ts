@@ -10,7 +10,7 @@ import {
   resolveRoleComposition,
   type GameOptions,
 } from './setup.ts'
-import { buildSpeechOrder, getVotingStarter } from './speech.ts'
+import { buildSpeechOrder } from './speech.ts'
 import {
   aliveSeats,
   isValidSeat,
@@ -20,7 +20,6 @@ import {
   type GameStateBase,
   type RevealState,
   type ResultState,
-  type SeatId,
   type SpeechState,
   type VotingState,
   type VoteResultState,
@@ -133,18 +132,11 @@ export function confirmWord(state: GameState, seat: number, rng: Rng): GameState
 
 /**
  * 发言结束，进入投票阶段。
- * 只有“开始投票负责人”可以发起：1 号存活时是 1 号，否则是存活玩家里编号最小的人。
+ * 规则内核只检查当前处于发言阶段；“由谁点开始投票”是房间层权限（由房主触发），
+ * 因此这里不需要传入操作者座位。
  */
-export function beginVoting(state: GameState, seat: number): VotingState {
+export function beginVoting(state: GameState): VotingState {
   assertPhase(state, 'speech', '开始投票')
-  assertSeat(state, seat)
-  const starter = getVotingStarter(aliveSeats(state.players))
-  if (seat !== starter) {
-    throw new GameRuleError(
-      'NOT_VOTING_STARTER',
-      `现在应由 ${starter} 号玩家开始投票，${seat} 号玩家不能发起`,
-    )
-  }
   return {
     ...baseOf(state),
     phase: 'voting',
@@ -240,9 +232,4 @@ export function continueAfterVote(state: GameState, rng: Rng): GameState {
     speech: buildSpeechOrder(aliveSeats(state.players), rng),
   }
   return speech
-}
-
-/** 当前轮负责点击“开始投票”的座位：1 号存活时是 1 号，否则是存活玩家里编号最小的人。 */
-export function getStarterSeat(state: Pick<GameStateBase, 'players'>): SeatId {
-  return getVotingStarter(aliveSeats(state.players))
 }
