@@ -1,0 +1,21 @@
+{
+  "name": "who-is-undercover",
+  "private": true,
+  "version": "0.1.0",
+  "description": "谁是卧底（Who is Undercover）H5 多设备联机项目",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5"
+  }
+}
