@@ -75,6 +75,10 @@ export interface VoteResultView extends PlayerViewBase {
   readonly result: PublicVoteRecord
   /** 已经分出胜负时给出结果；游戏继续时为 null。 */
   readonly outcome: GameOutcome | null
+  /** 本轮负责点击“继续 / 查看结算”的座位：存活玩家里编号最小的。 */
+  readonly starterSeat: SeatId
+  /** 当前查看者是否负责点击继续（已出局玩家为 false）。 */
+  readonly canContinue: boolean
 }
 
 export interface RevealedPlayer {
@@ -110,7 +114,8 @@ export interface ResultView extends PlayerViewBase {
  * - 任何阶段都不包含其他玩家的角色、阵营、词语或未公开的选票；
  * - 自己的卡片对平民和卧底结构完全一致，卧底无法从视图判断自己是不是卧底；
  * - 投票阶段只有自己的候选人名单和已投票人数；
- * - 投票结果阶段才公布本轮得票、每张票的归属和出局者身份（不含出局者词语）；
+ * - 投票结果阶段才公布本轮得票、每张票的归属和出局者身份（不含出局者词语），
+ *   并告知由谁点击“继续 / 查看结算”；
  * - 结算阶段才公开全员身份、两个词语和逐轮投票记录。
  */
 export type PlayerView =
@@ -211,11 +216,14 @@ export function getPlayerView(state: GameState, viewerSeat: number): PlayerView 
     }
 
     case 'voteResult': {
+      const starterSeat = getStarterSeat(state)
       const view: VoteResultView = {
         ...base,
         phase: 'voteResult',
         result: publicVoteRecord(state.roundResult, state.roles),
         outcome: state.outcome,
+        starterSeat,
+        canContinue: viewer.alive && viewer.seat === starterSeat,
       }
       return view
     }

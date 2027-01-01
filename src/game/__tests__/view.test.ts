@@ -299,6 +299,8 @@ test('投票结果视图：公开得票、每张票归属和出局身份，但�
     ])
     assert.deepEqual(view.outcome, state.outcome)
     assert.equal(view.seats[2].alive, false)
+    assert.equal(view.starterSeat, 1)
+    assert.equal(view.canContinue, player.seat === 1 && player.alive)
 
     assertNoOtherWords(state, player.seat, view)
     // 投票结果不应包含出局者的词语或其他人的身份、阵营
@@ -328,6 +330,8 @@ test('平票的投票结果视图：无人出局，没有出局身份', () => {
   assert.equal(view.result.outRoleId, null)
   assert.equal(view.result.outRoleName, null)
   assert.equal(view.outcome, null)
+  assert.equal(view.starterSeat, 1)
+  assert.equal(view.canContinue, false)
   assert.deepEqual(view.result.topSeats, [1, 2])
   assert.ok(view.seats.every((seat) => seat.alive))
   assertNoOtherWords(state, 5, view)

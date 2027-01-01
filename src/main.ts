@@ -35,6 +35,8 @@ const state: AppState = {
   flash: null,
   joinFirst: false,
   restoring: false,
+  selectedVote: null,
+  wordVisible: false,
 }
 
 let session: Session | null = loadSession()
@@ -120,6 +122,11 @@ function flash(kind: 'error' | 'info', text: string): void {
 }
 
 /** 被移出 / 被其他页面替换后回到首页，并清掉保存的会话与链接里的房间码。 */
+function clearLocalGameUi(): void {
+  state.selectedVote = null
+  state.wordVisible = false
+}
+
 function goHomeAfterRemoval(message: string): void {
   session = null
   saveSession(null)
@@ -129,6 +136,7 @@ function goHomeAfterRemoval(message: string): void {
   pendingRejoin = false
   state.home.joinCode = ''
   state.joinFirst = false
+  clearLocalGameUi()
   setRoomParam(null)
   flash('error', message)
   // 服务器随后会以 4001/4002 关闭旧连接；直接换一条干净连接，避免旧连接上的操作落到新房主或新房间里。
@@ -146,6 +154,7 @@ function goHomeAfterRejoinFailure(code: string, message: string): void {
   pendingRejoin = false
   state.home.joinCode = code
   state.joinFirst = code.length > 0
+  clearLocalGameUi()
   setRoomParam(code.length > 0 ? code : null)
   flash('error', message)
 }
@@ -190,6 +199,21 @@ function handleServerMessage(message: ServerMessage): void {
       }
       state.flash = null
     }
+
+    // 阶段、轮次或房间变化时收起本地临时状态；同一阶段内其他人的动作不会打断已经选中的票或已展开的词卡。
+    const previousGame = state.room?.game ?? null
+    const previousKey = previousGame ? `${previousGame.phase}|${previousGame.round}` : null
+    const nextGame = room.game
+    const nextKey = nextGame ? `${nextGame.phase}|${nextGame.round}` : null
+    if (enteredRoom || previousKey !== nextKey) {
+      clearLocalGameUi()
+    }
+    if (!nextGame || nextGame.phase !== 'voting') {
+      state.selectedVote = null
+    } else if (nextGame.hasVoted) {
+      state.selectedVote = null
+    }
+
     rejoinInFlight = false
     pendingRejoin = false
     state.restoring = false
@@ -346,6 +370,50 @@ stage.addEventListener('click', (event) => {
     case 'abortGame':
       sendCommand({ type: 'abortGame' })
       break
+    case 'confirmWord':
+      sendCommand({ type: 'confirmWord' })
+      break
+    case 'beginVoting':
+      sendCommand({ type: 'beginVoting' })
+      break
+    case 'toggleWord': {
+      const room = state.room
+      if (!room || room.status !== 'playing' || !room.game) break
+      state.wordVisible = !state.wordVisible
+      render()
+      break
+    }
+    case 'selectVote': {
+      const room = state.room
+      const game = room && room.status === 'playing' ? room.game : null
+      if (!game || game.phase !== 'voting' || game.hasVoted) break
+      const seat = Number(button.dataset.seat)
+      if (!Number.isInteger(seat) || !game.candidates.includes(seat)) break
+      state.selectedVote = state.selectedVote === seat ? null : seat
+      render()
+      break
+    }
+    case 'confirmVote': {
+      const room = state.room
+      const game = room && room.status === 'playing' ? room.game : null
+      if (!game || game.phase !== 'voting' || game.hasVoted) break
+      const target = state.selectedVote
+      if (target === null || !game.candidates.includes(target)) {
+        flash('error', '请先选择要投票的玩家')
+        break
+      }
+      if (sendCommand({ type: 'castVote', target })) {
+        state.selectedVote = null
+        render()
+      }
+      break
+    }
+    case 'continueGame':
+      sendCommand({ type: 'continueGame' })
+      break
+    case 'nextGame':
+      sendCommand({ type: 'nextGame' })
+      break
     case 'kickPlayer': {
       const seat = Number(button.dataset.seat)
       if (Number.isInteger(seat)) sendCommand({ type: 'kickPlayer', seat })
@@ -388,6 +456,7 @@ stage.addEventListener('click', (event) => {
         state.restoring = false
         state.home.joinCode = ''
         state.joinFirst = false
+        clearLocalGameUi()
         setRoomParam(null)
         flash('info', '已离开房间')
       }

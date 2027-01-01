@@ -13,7 +13,6 @@ import {
   renderLobby,
 } from '../renderLobby.ts'
 import { renderHome, roleSummary, type HomeState } from '../renderHome.ts'
-import { renderGamePreview } from '../renderGamePreview.ts'
 
 function makeHome(overrides: Partial<HomeState> = {}): HomeState {
   return {
@@ -306,60 +305,6 @@ test('大厅：人数边界、白板开关和昵称转义', () => {
   assert.match(xssHtml, /&lt;img src=x onerror=alert\(1\)&gt;/)
 })
 
-test('对局预览：发牌阶段只展示自己的词语或白板，不出现角色名', () => {
-  const wordRoom = makeRoomView({
-    status: 'playing',
-    players: [
-      makePlayer(1, { nickname: '房主', isHost: true, ready: true }),
-      makePlayer(2, { nickname: '小明', ready: true }),
-    ],
-    game: makeRevealGame({ words: ['牛奶'] }),
-  })
-  const hostHtml = renderGamePreview(wordRoom)
-  assert.match(hostHtml, /你的词语/)
-  assert.match(hostHtml, /牛奶/)
-  assert.match(hostHtml, /发牌已完成/)
-  assert.match(hostHtml, /data-action="abortGame"/)
-  assert.doesNotMatch(hostHtml, /平民|卧底/)
-  assert.match(hostHtml, /房间 AB2CD6/)
-
-  const guestRoom = makeRoomView({
-    status: 'playing',
-    players: [
-      makePlayer(1, { nickname: '房主', isHost: true, ready: true }),
-      makePlayer(2, { nickname: '小明', ready: true, isYou: true }),
-    ],
-    you: { seat: 2, token: 't2', nickname: '小明', host: false, ready: true },
-    game: makeRevealGame({ words: ['豆浆'], seat: 2 }),
-  })
-  const guestHtml = renderGamePreview(guestRoom)
-  assert.match(guestHtml, /豆浆/)
-  assert.doesNotMatch(guestHtml, /data-action="abortGame"/)
-  assert.match(guestHtml, /等待房主结束本局/)
-
-  const blankHtml = renderGamePreview(
-    makeRoomView({ status: 'playing', game: makeRevealGame({ blank: true }) }),
-  )
-  assert.match(blankHtml, /白板/)
-  assert.match(blankHtml, /存活到游戏结束就获胜/)
-  assert.match(blankHtml, /game-card is-blank/)
-
-  const escapedHtml = renderGamePreview(
-    makeRoomView({ status: 'playing', game: makeRevealGame({ words: ['<script>x</script>'] }) }),
-  )
-  assert.equal(escapedHtml.includes('<script>x</script>'), false)
-  assert.match(escapedHtml, /&lt;script&gt;x&lt;\/script&gt;/)
-
-  // 后续阶段的占位画面不会崩溃
-  const laterPhase = makeRevealGame() as unknown as { phase: string }
-  laterPhase.phase = 'voting'
-  const laterHtml = renderGamePreview(
-    makeRoomView({ status: 'playing', game: laterPhase as unknown as PlayerView }),
-  )
-  assert.match(laterHtml, /对局进行中/)
-  assert.match(laterHtml, /投票/)
-})
-
 test('renderApp：按连接状态、恢复中、首页、大厅、对局切换画面并显示提示', () => {
   const base: AppState = {
     socketStatus: 'online',
@@ -368,6 +313,8 @@ test('renderApp：按连接状态、恢复中、首页、大厅、对局切换�
     flash: null,
     joinFirst: false,
     restoring: false,
+    selectedVote: null,
+    wordVisible: false,
   }
 
   assert.equal(connectionBannerText('online'), null)
@@ -410,5 +357,7 @@ test('renderApp：按连接状态、恢复中、首页、大厅、对局切换�
   })
   const gameHtml = renderApp({ ...base, room: playingRoom })
   assert.match(gameHtml, /苹果/)
-  assert.match(gameHtml, /发牌已完成/)
+  assert.match(gameHtml, /我记住了，确认词语/)
+  assert.match(gameHtml, /data-action="confirmWord"/)
+  assert.doesNotMatch(gameHtml, /data-action="abortGame"/)
 })

@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import {
+  GameRuleError,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  beginVoting,
+  castVote,
+  confirmWord,
+  continueAfterVote,
   createGame,
   createSeededRng,
   getPlayerView,
+  getStarterSeat,
   type GameState,
   type Rng,
 } from '../game/index.ts'
@@ -57,6 +63,8 @@ export interface Room {
   blankEnabled: boolean
   readonly players: RoomPlayer[]
   game: GameState | null
+  /** 当前牌局使用的随机源：确认完所有词语、每轮继续时决定发言顺序。 */
+  gameRng: Rng | null
   /** 本房间已经用过的词对，下一局优先避开。 */
   readonly usedWordPairIds: string[]
   /** 所有玩家都离线的起始时刻；有玩家在线时为 null。 */
@@ -221,34 +229,57 @@ export class RoomManager {
   }
 
   private dispatch(socket: WebSocket, command: ClientCommand): void {
-    switch (command.type) {
-      case 'createRoom':
-        this.createRoom(socket, command)
-        return
-      case 'joinRoom':
-        this.joinRoom(socket, command)
-        return
-      case 'rejoinRoom':
-        this.rejoinRoom(socket, command)
-        return
-      case 'leaveRoom':
-        this.leaveRoom(socket)
-        return
-      case 'setReady':
-        this.setReady(socket, command.ready)
-        return
-      case 'setSettings':
-        this.setSettings(socket, command.playerCount, command.blankEnabled)
-        return
-      case 'kickPlayer':
-        this.kickPlayer(socket, command.seat)
-        return
-      case 'startGame':
-        this.startGame(socket)
-        return
-      case 'abortGame':
-        this.abortGame(socket)
-        return
+    try {
+      switch (command.type) {
+        case 'createRoom':
+          this.createRoom(socket, command)
+          return
+        case 'joinRoom':
+          this.joinRoom(socket, command)
+          return
+        case 'rejoinRoom':
+          this.rejoinRoom(socket, command)
+          return
+        case 'leaveRoom':
+          this.leaveRoom(socket)
+          return
+        case 'setReady':
+          this.setReady(socket, command.ready)
+          return
+        case 'setSettings':
+          this.setSettings(socket, command.playerCount, command.blankEnabled)
+          return
+        case 'kickPlayer':
+          this.kickPlayer(socket, command.seat)
+          return
+        case 'startGame':
+          this.startGame(socket)
+          return
+        case 'abortGame':
+          this.abortGame(socket)
+          return
+        case 'confirmWord':
+          this.confirmWord(socket)
+          return
+        case 'beginVoting':
+          this.beginVoting(socket)
+          return
+        case 'castVote':
+          this.castVote(socket, command.target)
+          return
+        case 'continueGame':
+          this.continueGame(socket)
+          return
+        case 'nextGame':
+          this.nextGame(socket)
+          return
+      }
+    } catch (error) {
+      if (error instanceof GameRuleError) {
+        // 规则内核的错误码与文案原样返回给客户端。
+        throw new RoomError(error.code as ErrorCode, error.message)
+      }
+      throw error
     }
   }
 
@@ -319,6 +350,7 @@ export class RoomManager {
       blankEnabled,
       players: [player],
       game: null,
+      gameRng: null,
       usedWordPairIds: [],
       emptySince: null,
       createdAt: this.now(),
@@ -512,9 +544,10 @@ export class RoomManager {
       throw new RoomError('NOT_ALL_READY', '还有玩家没有准备')
     }
 
+    const rng = this.rngFactory()
     let game: GameState
     try {
-      game = createGame(this.rngFactory(), {
+      game = createGame(rng, {
         playerCount: room.playerCount,
         blankEnabled: room.blankEnabled,
         excludeWordPairIds: room.usedWordPairIds,
@@ -524,6 +557,7 @@ export class RoomManager {
       throw new RoomError('INTERNAL_ERROR', '创建对局失败，请稍后重试')
     }
     room.game = game
+    room.gameRng = rng
     room.status = 'playing'
     room.usedWordPairIds.push(game.wordPairId)
     this.broadcast(room)
@@ -536,8 +570,87 @@ export class RoomManager {
     }
     this.requireHost(room, player)
     room.game = null
+    room.gameRng = null
     room.status = 'lobby'
     for (const candidate of room.players) candidate.ready = false
+    this.broadcast(room)
+  }
+
+  /** 取当前进行中的对局与它使用的随机源；不在对局中时抛 WRONG_STATUS。 */
+  private requireActiveGame(socket: WebSocket): {
+    room: Room
+    player: RoomPlayer
+    game: GameState
+    rng: Rng
+  } {
+    const { room, player } = this.requireMembership(socket)
+    if (room.status !== 'playing' || !room.game || !room.gameRng) {
+      throw new RoomError('WRONG_STATUS', '当前没有进行中的对局')
+    }
+    return { room, player, game: room.game, rng: room.gameRng }
+  }
+
+  /** 发牌阶段：玩家确认自己已记住词语；全部确认后引擎自动进入第一轮发言。 */
+  private confirmWord(socket: WebSocket): void {
+    const { room, player, game, rng } = this.requireActiveGame(socket)
+    room.game = confirmWord(game, player.seat, rng)
+    this.broadcast(room)
+  }
+
+  /** 发言阶段结束：由负责人（1 号存活时是 1 号，否则是存活最小编号）发起投票。 */
+  private beginVoting(socket: WebSocket): void {
+    const { room, player, game } = this.requireActiveGame(socket)
+    room.game = beginVoting(game, player.seat)
+    this.broadcast(room)
+  }
+
+  /** 投票阶段：每个存活玩家秘密提交一票；最后一张票到达后引擎自动计票并进入投票结果。 */
+  private castVote(socket: WebSocket, target: unknown): void {
+    const { room, player, game } = this.requireActiveGame(socket)
+    room.game = castVote(game, player.seat, target as number)
+    this.broadcast(room)
+  }
+
+  /** 投票结果公布后：由同一负责人点击继续，进入下一轮发言或结算。 */
+  private continueGame(socket: WebSocket): void {
+    const { room, player, game, rng } = this.requireActiveGame(socket)
+    if (game.phase !== 'voteResult') {
+      throw new RoomError('WRONG_PHASE', '只有投票结果公布后才能继续')
+    }
+    const starter = getStarterSeat(game)
+    if (player.seat !== starter) {
+      throw new RoomError('NOT_VOTING_STARTER', `现在应由 ${starter} 号玩家点击继续`)
+    }
+    room.game = continueAfterVote(game, rng)
+    this.broadcast(room)
+  }
+
+  /** 结算后：房主在所有人都在线时开始下一局，沿用房间与设置并避开已用过的词对。 */
+  private nextGame(socket: WebSocket): void {
+    const { room, player, game } = this.requireActiveGame(socket)
+    this.requireHost(room, player)
+    if (game.phase !== 'result') {
+      throw new RoomError('WRONG_PHASE', '本局结算后才能开始下一局')
+    }
+    if (room.players.some((candidate) => !candidate.online)) {
+      throw new RoomError('PLAYER_OFFLINE', '有玩家离线，等所有人回来后才能开始下一局')
+    }
+
+    const rng = this.rngFactory()
+    let next: GameState
+    try {
+      next = createGame(rng, {
+        playerCount: room.playerCount,
+        blankEnabled: room.blankEnabled,
+        excludeWordPairIds: room.usedWordPairIds,
+      })
+    } catch (error) {
+      console.error('[room] 创建下一局失败', error)
+      throw new RoomError('INTERNAL_ERROR', '创建下一局失败，请稍后重试')
+    }
+    room.game = next
+    room.gameRng = rng
+    room.usedWordPairIds.push(next.wordPairId)
     this.broadcast(room)
   }
 
