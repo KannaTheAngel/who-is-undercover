@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   buildSpeechOrder,
   createSeededRng,
-  getVotingStarter,
   type Rng,
   type SeatId,
   type SpeakingDirection,
@@ -30,14 +29,6 @@ function sequenceRng(values: readonly number[]): Rng {
     return value
   }
 }
-
-test('开始投票负责人：1 号存活时是 1 号，否则是存活玩家里编号最小的人', () => {
-  assert.equal(getVotingStarter([1, 2, 3, 4, 5]), 1)
-  assert.equal(getVotingStarter([2, 3, 4, 5]), 2)
-  assert.equal(getVotingStarter([4, 2, 5]), 2)
-  assert.equal(getVotingStarter([3]), 3)
-  assert.throws(() => getVotingStarter([]))
-})
 
 test('5 名存活玩家：发言顺序是完整排列，方向与起点正确，且起点和方向都会随机', () => {
   const alive = [1, 2, 3, 4, 5]

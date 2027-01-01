@@ -6,7 +6,6 @@ import {
   confirmWord,
   continueAfterVote,
   getPlayerView,
-  getStarterSeat,
   type GameOptions,
   type GameState,
   type PlayerView,
@@ -124,30 +123,35 @@ test('发牌视图：确认人数与个人确认状态随操作更新', () => {
   assert.equal(speechView.phase, 'speech')
 })
 
-test('发言视图：公布发言顺序与负责人，只有负责人可以点开始投票', () => {
+test('发言视图：只公布发言起点与方向，不包含完整顺序或投票负责人字段', () => {
   const state = confirmAll(tokenGame({}, 311), seeded(312))
   assert.equal(state.phase, 'speech')
   if (state.phase !== 'speech') return
 
+  const expectedSpeech = {
+    startSeat: state.speech.startSeat,
+    direction: state.speech.direction,
+  }
   for (const player of state.players) {
     const view = getPlayerView(state, player.seat) as SpeechView
     assert.equal(view.phase, 'speech')
     assert.equal(view.round, 1)
-    assert.deepEqual(view.speech, state.speech)
-    assert.equal(view.starterSeat, 1)
-    assert.equal(view.canBeginVoting, player.seat === 1)
+    assert.deepEqual(view.speech, expectedSpeech)
+    assert.equal('order' in view.speech, false, '发言视图不应包含完整顺序')
+    assert.equal('starterSeat' in view, false)
+    assert.equal('canBeginVoting' in view, false)
     assert.equal(view.you.alive, true)
     assertNoOtherWords(state, player.seat, view)
     assertNoRoleLeak(view)
   }
 
-  // 视图里的数组是副本，修改视图不会影响牌局状态
+  // 视图是副本，修改视图不会影响牌局状态
   const view = getPlayerView(state, 1) as SpeechView
-  ;(view.speech.order as number[]).push(99)
-  assert.deepEqual(state.speech.order.length, 5)
+  ;(view.speech as { startSeat: number }).startSeat = 99
+  assert.notEqual(state.speech.startSeat, 99)
 })
 
-test('有人出局后的发言视图：跳过出局玩家，负责人变为存活最小座位，出局者不能点', () => {
+test('有人出局后的发言视图：仍只给出起点与方向，并在座位列表标出出局者', () => {
   let speechRoundTwo: GameState | null = null
   for (let seed = 1; seed <= 60 && speechRoundTwo === null; seed += 1) {
     const game = tokenGame({}, 320 + seed)
@@ -159,22 +163,21 @@ test('有人出局后的发言视图：跳过出局玩家，负责人变为存�
   assert.ok(speechRoundTwo, '应该能找到 1 号不是卧底的随机种子')
   if (speechRoundTwo === null || speechRoundTwo.phase !== 'speech') return
 
+  const expectedSpeech = {
+    startSeat: speechRoundTwo.speech.startSeat,
+    direction: speechRoundTwo.speech.direction,
+  }
   const views = [1, 2, 3, 4, 5].map(
     (seat) => getPlayerView(speechRoundTwo, seat) as SpeechView,
   )
   assert.equal(views[0].you.alive, false)
-  assert.equal(views[0].canBeginVoting, false)
-  assert.equal(views[1].canBeginVoting, true)
-  for (const seat of [2, 3, 4, 5]) {
-    const view = views[seat - 1]
-    assert.equal(view.starterSeat, 2)
-    assert.equal(view.canBeginVoting, seat === 2)
-    assert.equal(view.speech.order.includes(1), false)
-    assert.deepEqual(
-      [...view.speech.order].sort((a, b) => a - b),
-      [2, 3, 4, 5],
-    )
+  for (const view of views) {
+    assert.deepEqual(view.speech, expectedSpeech)
+    assert.equal('order' in view.speech, false)
+    assert.equal('starterSeat' in view, false)
+    assert.equal('canBeginVoting' in view, false)
     assert.equal(view.seats[0].alive, false)
+    assert.equal(view.seats.filter((seat) => seat.alive).length, 4)
   }
   assertNoOtherWords(speechRoundTwo, 2, views[1])
   assertNoOtherWords(speechRoundTwo, 1, views[0])
@@ -190,7 +193,7 @@ test('出局玩家的投票视图：没有候选人，也不能把票投给出�
     const voteResult = voteOut(playToVoting(game, seeded(360 + seed)), 1)
     const speech = continueAfterVote(voteResult, seeded(370 + seed))
     if (speech.phase === 'speech') {
-      roundTwoVoting = beginVoting(speech, getStarterSeat(speech))
+      roundTwoVoting = beginVoting(speech)
     }
   }
   assert.ok(roundTwoVoting, '应该能找到 1 号不是卧底的随机种子')
@@ -299,8 +302,8 @@ test('投票结果视图：公开得票、每张票归属和出局身份，但�
     ])
     assert.deepEqual(view.outcome, state.outcome)
     assert.equal(view.seats[2].alive, false)
-    assert.equal(view.starterSeat, 1)
-    assert.equal(view.canContinue, player.seat === 1 && player.alive)
+    assert.equal('starterSeat' in view, false)
+    assert.equal('canContinue' in view, false)
 
     assertNoOtherWords(state, player.seat, view)
     // 投票结果不应包含出局者的词语或其他人的身份、阵营
@@ -330,8 +333,8 @@ test('平票的投票结果视图：无人出局，没有出局身份', () => {
   assert.equal(view.result.outRoleId, null)
   assert.equal(view.result.outRoleName, null)
   assert.equal(view.outcome, null)
-  assert.equal(view.starterSeat, 1)
-  assert.equal(view.canContinue, false)
+  assert.equal('starterSeat' in view, false)
+  assert.equal('canContinue' in view, false)
   assert.deepEqual(view.result.topSeats, [1, 2])
   assert.ok(view.seats.every((seat) => seat.alive))
   assertNoOtherWords(state, 5, view)
@@ -402,7 +405,7 @@ test('结算视图：卧底胜且白板存活——白板并列获胜；白板�
       const speech = continueAfterVote(state, seeded(393 + index))
       assert.equal(speech.phase, 'speech')
       if (speech.phase !== 'speech') return
-      state = beginVoting(speech, getStarterSeat(speech))
+      state = beginVoting(speech)
     }
   }
   const final = continueAfterVote(state, seeded(396))
@@ -441,7 +444,7 @@ test('结算视图：卧底胜且白板存活——白板并列获胜；白板�
       assert.equal(state2.outcome, null)
       const speech = continueAfterVote(state2, seeded(410 + index))
       if (speech.phase !== 'speech') return
-      state2 = beginVoting(speech, getStarterSeat(speech))
+      state2 = beginVoting(speech)
     }
   }
   const result2 = continueAfterVote(state2, seeded(420))
@@ -487,7 +490,7 @@ test('视图裁剪总检查：全部阶段、全部座位都不会提前拿到�
   const speech = confirmAll(reveal, seeded(433))
   checkAll(speech)
   if (speech.phase !== 'speech') return
-  const voting = beginVoting(speech, 1)
+  const voting = beginVoting(speech)
   checkAll(voting)
   const partial = castVote(voting, 1, 2)
   checkAll(partial)

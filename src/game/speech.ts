@@ -2,17 +2,6 @@ import { randomInt, type Rng } from './random.ts'
 import type { SeatId, SpeakingDirection, SpeechOrder } from './state.ts'
 
 /**
- * 负责点击“开始投票”的座位：1 号存活时是 1 号，
- * 否则是存活玩家里编号最小的人（等价于存活座位中的最小号）。
- */
-export function getVotingStarter(alive: readonly SeatId[]): SeatId {
-  if (alive.length === 0) {
-    throw new Error('没有存活的玩家')
-  }
-  return Math.min(...alive)
-}
-
-/**
  * 随机选出发言起始座位与方向：
  * - 顺时针按座位号递增（1 → 2 → 3 → 1）；
  * - 逆时针按座位号递减（1 → 3 → 2 → 1）；

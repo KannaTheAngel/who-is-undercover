@@ -7,10 +7,9 @@ import {
   playerAt,
   type GameState,
   type SeatId,
-  type SpeechOrder,
+  type SpeakingDirection,
   type VoteRecord,
 } from './state.ts'
-import { getStarterSeat } from './engine.ts'
 import { getVoteCandidates } from './voting.ts'
 
 /** 玩家自己的卡片：平民和卧底都只有 kind + words，不含身份名；白板（无词角色）是 empty。 */
@@ -46,13 +45,16 @@ export interface RevealView extends PlayerViewBase {
   readonly confirmedCount: number
 }
 
+/** 公开的发言公告：只说从几号开始、按哪个方向，不包含完整顺序。 */
+export interface PublicSpeech {
+  readonly startSeat: SeatId
+  readonly direction: SpeakingDirection
+}
+
 export interface SpeechView extends PlayerViewBase {
   readonly phase: 'speech'
-  readonly speech: SpeechOrder
-  /** 本轮负责点击“开始投票”的座位。 */
-  readonly starterSeat: SeatId
-  /** 当前查看者是否就是本轮的开始投票负责人（已出局玩家为 false）。 */
-  readonly canBeginVoting: boolean
+  /** 只公布发言起点与方向；完整顺序不发送给客户端，也不在界面上展示。 */
+  readonly speech: PublicSpeech
 }
 
 export interface VotingView extends PlayerViewBase {
@@ -75,10 +77,6 @@ export interface VoteResultView extends PlayerViewBase {
   readonly result: PublicVoteRecord
   /** 已经分出胜负时给出结果；游戏继续时为 null。 */
   readonly outcome: GameOutcome | null
-  /** 本轮负责点击“继续 / 查看结算”的座位：存活玩家里编号最小的。 */
-  readonly starterSeat: SeatId
-  /** 当前查看者是否负责点击继续（已出局玩家为 false）。 */
-  readonly canContinue: boolean
 }
 
 export interface RevealedPlayer {
@@ -113,9 +111,9 @@ export interface ResultView extends PlayerViewBase {
  * 单个玩家能看到的全部内容，按阶段裁剪：
  * - 任何阶段都不包含其他玩家的角色、阵营、词语或未公开的选票；
  * - 自己的卡片对平民和卧底结构完全一致，卧底无法从视图判断自己是不是卧底；
+ * - 发言阶段只公布发言起点与方向，不包含完整顺序，也不包含“由谁开始投票”；
  * - 投票阶段只有自己的候选人名单和已投票人数；
- * - 投票结果阶段才公布本轮得票、每张票的归属和出局者身份（不含出局者词语），
- *   并告知由谁点击“继续 / 查看结算”；
+ * - 投票结果阶段才公布本轮得票、每张票的归属和出局者身份（不含出局者词语）；
  * - 结算阶段才公开全员身份、两个词语和逐轮投票记录。
  */
 export type PlayerView =
@@ -188,17 +186,13 @@ export function getPlayerView(state: GameState, viewerSeat: number): PlayerView 
     }
 
     case 'speech': {
-      const starterSeat = getStarterSeat(state)
       const view: SpeechView = {
         ...base,
         phase: 'speech',
         speech: {
           startSeat: state.speech.startSeat,
           direction: state.speech.direction,
-          order: [...state.speech.order],
         },
-        starterSeat,
-        canBeginVoting: viewer.alive && viewer.seat === starterSeat,
       }
       return view
     }
@@ -216,14 +210,11 @@ export function getPlayerView(state: GameState, viewerSeat: number): PlayerView 
     }
 
     case 'voteResult': {
-      const starterSeat = getStarterSeat(state)
       const view: VoteResultView = {
         ...base,
         phase: 'voteResult',
         result: publicVoteRecord(state.roundResult, state.roles),
         outcome: state.outcome,
-        starterSeat,
-        canContinue: viewer.alive && viewer.seat === starterSeat,
       }
       return view
     }
