@@ -4,7 +4,7 @@
 
 A mobile-first H5 multiplayer game: every player joins the same room on their own phone, views their word privately, and votes from their own device — no host who knows both words.
 
-> Current stage: Step 0 (repository setup) is complete. The rules and online architecture are settled; implementation starts with Step 1 (rules core and extension interfaces).
+> Current stage: Step 1 (rules core and extension interfaces) is complete. The full round flow for the three launch roles, per-seat view trimming, and the extension interfaces are implemented and covered by automated tests. The page is still a placeholder; Step 2 (online server and room system) is next.
 
 ## Rules (First Version)
 
@@ -37,12 +37,11 @@ A mobile-first H5 multiplayer game: every player joins the same room on their ow
 - **Post-vote kill**: after each vote, add a simultaneous action step where every surviving player may choose a player to kill or skip; an Undercover player's choice succeeds, while a good player's choice kills themself. Because Undercover players do not know their identity, this is a risky decision for everyone.
 - **Angel**: sees both words at once but does not know which one is the undercover word.
 
-The rules core is therefore designed for extension from Step 1:
+Extension points already in place:
 
-- Role registry: each role carries its own faction, word visibility, private view, optional actions, and winning rules.
-- Phase pipeline: phases are ordered handlers, so a kill phase can be inserted after vote resolution or a guess phase before the result.
-- Simultaneous actions: reuse the "public progress, private choices, resolve after everyone submits" pattern.
-- Split outcome evaluation: faction wins and personal side wins are computed separately; Blank surviving is one of the latter.
+- **Role registry** (`roles.ts`): each role is a `RoleDefinition` carrying its name, camp, and word visibility `wordAccess` (`civilian` / `undercover` / `both` / `none`). `createGame` accepts custom `roles` and `roleComposition`, and dealing, private views, and faction outcomes all follow the role definition automatically. A test-only "Angel" role (`wordAccess: 'both'`, with the two words shown in random order) already proves this works without engine changes.
+- **Side-award rules** (`outcome.ts`): faction win (all Undercovers out → Good wins; surviving Undercovers ≥ all other survivors → Undercover wins) and side awards are evaluated separately. The only default rule is `BLANK_SURVIVAL_RULE` (Blank survives to the end). `createGame` accepts `sideAwardRules` to replace or add rules, so a future Blank word guess can simply replace this rule.
+- **Centralized phase entry points** (`engine.ts`): the complete flow is `createGame → confirmWord → beginVoting → castVote → continueAfterVote`; every transition is a pure function returning new state. Speaking order (`buildSpeechOrder`), vote resolution (`resolveVoteRound`), and outcome evaluation (`evaluateOutcome`) are standalone functions. A future post-vote kill or guess phase can be attached around `continueAfterVote` without changing existing phase rules, and simultaneous actions keep using the same "public progress, private choices, resolve after everyone submits" pattern.
 
 ## Tech Stack
 
@@ -50,7 +49,7 @@ The rules core is therefore designed for extension from Step 1:
 - Node.js built-in test runner (runs `.test.ts` directly)
 - Planned server: Node.js native HTTP + `ws`, room state kept in memory, one process serving both static files and WebSocket; the rules core runs on the server, so each client only receives data it is allowed to see
 
-## Quick Start (Project Skeleton)
+## Quick Start
 
 Requirements: Node.js >= 22.18.0 and npm.
 
@@ -59,7 +58,7 @@ npm install
 npm run dev
 ```
 
-Open the address printed in the terminal (default: <http://localhost:5173>). In the browser, press `F12` and switch to the mobile device view to preview the mobile layout.
+Open the address printed in the terminal (default: <http://localhost:5173>). The page is still a placeholder for now; press `F12` and switch to the mobile device view to preview the mobile layout.
 
 | Command | Purpose |
 | --- | --- |
@@ -67,6 +66,60 @@ Open the address printed in the terminal (default: <http://localhost:5173>). In 
 | `npm run build` | Type-check and build to `dist/` |
 | `npm run preview` | Preview the production build locally |
 | `npm run typecheck` | TypeScript type-check only |
+| `npm test` | Run the automated tests for the rules core |
+
+## Rules Core (Step 1 Complete)
+
+`src/game/` is a pure TypeScript rules layer with no dependency on the page, DOM, network, or clock:
+
+```text
+src/game/
+├─ roles.ts        # Role definitions (name, camp, word visibility) and role count table
+├─ random.ts       # Injectable random source, seeded RNG, shuffle
+├─ wordPairs.ts    # 120 word pairs, bank validation, pair selection and random orientation
+├─ errors.ts       # Rule errors with error codes
+├─ state.ts        # Players, phases, vote records, complete game state
+├─ setup.ts        # Role composition validation, dealing, per-role private words
+├─ speech.ts       # Random speaking start/direction/order, voting starter
+├─ voting.ts       # Legal candidates, tally, ties, elimination
+├─ outcome.ts      # Faction outcome, side-award rules, Blank survival rule
+├─ engine.ts       # State machine: confirm → speech → voting → vote result → next round or result
+├─ view.ts         # getPlayerView: per-seat, per-phase trimmed player view
+├─ index.ts        # Public exports
+└─ __tests__/      # Node.js automated tests
+```
+
+State flow:
+
+```text
+createGame
+   │
+   ▼
+reveal ──confirmWord × players──► speech ──beginVoting (voting starter)──► voting
+                                                                            │
+                                                        castVote × alive players
+                                                                            ▼
+                      speech (next round, new random order) ◄── continueAfterVote ── voteResult
+                                         │
+                                         └─ winner decided → continueAfterVote → result
+```
+
+Key design:
+
+- **Full truth vs player view**: `GameState` holds every role, both words, all ballots, and the full history; `getPlayerView(state, seat)` builds a fresh object containing only what that seat may see in the current phase. Civilian and Undercover cards have exactly the same shape (only `kind` and `words`) with no role name; Blank is `kind: 'empty'`. Speaking and voting phases contain no other words, roles, or unsubmitted votes; the vote-result phase reveals that round's tally, every ballot, and the eliminated player's role (but not their word); only the result phase reveals all roles, both words, side awards, and every round's ballots.
+- **Reproducible randomness**: `createSeededRng(seed)` drives word-pair selection, role dealing, speaking order, and the display order of both words for extended roles; tests always use fixed seeds.
+- **Word bank**: `wordPairs.ts` contains 120 common word pairs and randomly swaps which side gets which word each game; `excludeWordPairIds` skips recently used pairs and falls back to the full bank if everything is excluded.
+- **Strict validation and immutable state**: invalid player counts, bad role compositions, duplicate confirmations, voting started by the wrong seat, self-votes, votes for eliminated players, duplicate votes, and wrong-phase actions all throw `GameRuleError` with an error code. Every action returns new state; tests deep-freeze input state to prove the engine never mutates it.
+- **Extension points**: see "Planned Extensions" above.
+
+Test coverage:
+
+- Role setup for 3–12 players, Blank toggle, randomness of roles/Blank seat/word orientation, word bank integrity, custom word banks, excluded pairs;
+- Speaking order (including skipping eliminated seats, random start/direction, starter fallback);
+- Vote candidates, unique highest vote, two-way and multi-way ties, eliminated players excluded;
+- Faction outcomes, Blank counted among "other surviving players", Blank surviving/eliminated, Blank co-winning, replacing side-award rules, a custom "Angel" role;
+- View fields and secrecy per phase (per-seat JSON checks that no other player's word or role leaks);
+- Full automated games for 3–12 players across many seeds, with a replay check of every vote record.
 
 ## Project Structure
 
@@ -75,7 +128,8 @@ who-is-undercover/
 ├─ public/
 │  └─ favicon.svg            # Site icon
 ├─ src/
-│  ├─ main.ts                # Placeholder landing page until Step 1 wires in the real UI
+│  ├─ game/                  # Rules core, player views, automated tests (see above)
+│  ├─ main.ts                # Placeholder page; real UI arrives from Step 2 onward
 │  └─ style.css
 ├─ .github/
 │  └─ CODEOWNERS
@@ -87,12 +141,12 @@ who-is-undercover/
 └─ README.en.md              # English README
 ```
 
-Upcoming folders: `src/game/` (rules core), `src/server/` (room and WebSocket server), `src/app/` and `src/ui/` (client UI).
+Upcoming folders: `src/server/` (room and WebSocket server), `src/app/` and `src/ui/` (client UI).
 
 ## Roadmap
 
 - [x] Step 0: repository setup; rules and online architecture settled
-- [ ] Step 1: rules core and extension interfaces
+- [x] Step 1: rules core and extension interfaces
 - [ ] Step 2: online server and room system
 - [ ] Step 3: complete online game UI
 - [ ] Step 4: polish
