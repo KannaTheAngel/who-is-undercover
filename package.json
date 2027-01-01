@@ -11,7 +11,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "test": "node --test src/game/__tests__"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
